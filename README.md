@@ -13,19 +13,19 @@ Paste code in **Python, JavaScript, C, C++, Java or Assembly** and get:
 
 Everything except the AI runs **in the browser with no server and no internet**: the built-in analyzer (`js/analyzer.js`) is the fallback, so the site always works even without a model.
 
-## Put it online (Cloudflare Pages, free)
+## Put it online (Cloudflare Workers, free)
 
-The site is built for Cloudflare Pages: static files in `public/`, the free AI in `functions/api/` (runs on Cloudflare Workers AI with open-source models: Qwen2.5-Coder-32B, then Llama 3.3 70B, then Llama 3.1 8B), and the settings in `wrangler.toml`.
+The site runs on Cloudflare Workers: static files in `public/`, the Worker in `src/worker.js` (serves the site and the free AI at `/api/chat`, using Workers AI with open-source models: Qwen2.5-Coder-32B, then Llama 3.3 70B, then Llama 3.1 8B), and the settings in `wrangler.toml`.
 
 1. Sign in at https://dash.cloudflare.com (a free account is enough).
-2. Go to **Workers & Pages → Create → Pages → Connect to Git**, allow access to GitHub and pick this repository.
-3. Settings: Project name `codelens`, Framework preset **None**, Build command *(leave empty)*, Build output directory **`public`**.
-4. Click **Save and Deploy**. After about a minute the site is live at `https://codelens.pages.dev` (Cloudflare adds a suffix if that name is taken).
+2. **Workers & Pages → Create → Import a repository**, allow GitHub and pick this repository.
+3. Build command: *(leave empty)*. Deploy command: `npx wrangler deploy`. Click **Deploy**.
+4. The site is live at `https://codelens.<your-account>.workers.dev`.
 
-Every push to `main` redeploys automatically. The Workers AI binding (`AI`) comes from `wrangler.toml`; if the free AI button says it is not switched on, add it under **Settings → Bindings → Add → Workers AI**, name `AI`, and redeploy.
+Every push to `main` redeploys automatically. The Workers AI binding (`AI`) and the static files come from `wrangler.toml`.
 
 Optional:
-- **Own domain** (e.g. `codelens.dev`): **Custom domains → Set up a domain** on the Pages project. Domains bought through Cloudflare Registrar are sold at cost.
+- **Own domain** (e.g. `codelens.dev`): **Settings → Domains & Routes → Add → Custom domain** on the Worker. Domains bought through Cloudflare Registrar are sold at cost.
 - **Stricter abuse protection**: add a rate-limiting rule for `/api/*` under **Security → WAF**. The function already rejects other websites, oversized code and more than 10 requests per minute per visitor.
 - **Free AI quota**: Workers AI's free plan includes a daily allowance (10,000 "neurons"); when it runs out, visitors still get the built-in explanation and the Claude / ChatGPT / Gemini buttons.
 
@@ -86,9 +86,10 @@ Open http://localhost:3000 → **AI tutor** → Server URL `http://ollama:11434`
 public/             the website (what Cloudflare serves)
   index.html        page layout
   styles.css        styles (light + dark)
-  _headers          security headers for Cloudflare
-functions/api/      Cloudflare Pages Functions: chat.js (free AI), health.js
-wrangler.toml       Cloudflare settings (output dir + Workers AI binding)
+  _headers          security headers (applied by Cloudflare)
+src/worker.js       Cloudflare Worker: routes /api/* and serves public/
+functions/api/      API handlers: chat.js (free AI, origin check, size + rate limits), health.js
+wrangler.toml       Cloudflare settings (assets folder + Workers AI binding)
 public/js/analyzer.js      static analyzer: comments/strings, line classifier, block tree, symbol table, issues
 public/js/flowchart.js     block tree -> Mermaid flowchart (structured code and assembly jumps)
 public/js/prompt.js        builds the expert prompt and opens Claude / ChatGPT / Gemini

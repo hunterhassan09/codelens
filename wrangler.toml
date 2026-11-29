@@ -1,8 +1,16 @@
-# Cloudflare Pages configuration (read automatically when the project is connected to Git)
+# Cloudflare Workers configuration (used by `npx wrangler deploy` and Workers Builds)
 name = "codelens"
-pages_build_output_dir = "public"
+main = "src/worker.js"
 compatibility_date = "2024-09-23"
 
-# Free built-in AI: Cloudflare Workers AI (open-source models such as Qwen2.5-Coder and Llama)
+# The website itself (static files). _headers in this folder adds the security headers.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Free built-in AI: Cloudflare Workers AI (open-source Qwen2.5-Coder / Llama)
 [ai]
 binding = "AI"
+
+[observability]
+enabled = true
