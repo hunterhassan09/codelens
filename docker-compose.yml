@@ -1,0 +1,19 @@
+# Runs the website plus a local Ollama model server.
+#   docker compose up -d
+#   docker compose exec ollama ollama pull qwen2.5-coder:7b
+# Then open http://localhost:3000, go to "AI tutor", set Server URL to http://ollama:11434
+# and Connection to "Through server.js proxy".
+services:
+  web:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      - AI_BASE_URL=http://ollama:11434
+      - AI_PROVIDER=ollama
+    depends_on: [ollama]
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    volumes: [ollama:/root/.ollama]
+volumes:
+  ollama:

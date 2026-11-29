@@ -1,0 +1,8 @@
+# Cloudflare Pages configuration (read automatically when the project is connected to Git)
+name = "codelens"
+pages_build_output_dir = "public"
+compatibility_date = "2024-09-23"
+
+# Free built-in AI: Cloudflare Workers AI (open-source models such as Qwen2.5-Coder and Llama)
+[ai]
+binding = "AI"

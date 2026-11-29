@@ -1,0 +1,13 @@
+{
+  "name": "codelens-explainer",
+  "version": "1.0.0",
+  "description": "Paste code (Python, JavaScript, C, C++, Java, Assembly) and get a line-by-line explanation, a flowchart and a variable analysis. Optional open-source AI via Ollama or any OpenAI-compatible server.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/analyzer.test.js",
+    "dev:cloudflare": "npx wrangler pages dev public"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

@@ -1,0 +1,372 @@
+/* CodeLens UI */
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const A = window.CodeAnalyzer, F = window.FlowChart, AI = window.CodeAI;
+  const esc = A.esc;
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } } };
+
+  const ta = $('code'), hl = $('hl'), gutter = $('gutter');
+  let result = null; let aiResult = null; let aiLines = Object.create(null); let chatHistory = []; let zoom = 1; let activeLine = null; let lastLang = null;
+
+  // ------------------------------------------------------------- theme
+  const applyTheme = (t) => { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); };
+  applyTheme(store.get('codelens.theme', ''));
+  $('themeBtn').onclick = () => {
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark' || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+    const t = dark ? 'light' : 'dark'; applyTheme(t); store.set('codelens.theme', t);
+  };
+
+  // ------------------------------------------------- syntax highlighting
+  const KW = {
+    python: 'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None self',
+    javascript: 'async await break case catch class const continue debugger default delete do else export extends false finally for function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield',
+    c: 'auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while NULL bool true false',
+    cpp: 'auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern false float for friend if inline int long namespace new nullptr operator private protected public return short signed sizeof static struct switch template this throw true try typedef typename union unsigned using virtual void while string vector cout cin endl std',
+    java: 'abstract boolean break byte case catch char class continue default do double else enum extends final finally float for if implements import instanceof int interface long new null package private protected public return short static super switch this throw throws try void while true false String',
+    asm: 'mov movl movq lea add sub inc dec mul imul div idiv cmp test jmp je jz jne jnz jg jge jl jle ja jae jb jbe call ret push pop int syscall xor and or not shl shr sar nop loop leave ldr str b bl beq bne bx section segment global extern db dw dd dq resb resw resd resq equ'
+  };
+  function highlightLine(line, lang) {
+    const kw = new Set((KW[lang] || '').split(' '));
+    const commentStart = lang === 'python' ? /#/ : lang === 'asm' ? /;|#|\/\// : /\/\//;
+    let out = '', i = 0;
+    const re = lang === 'asm' ? /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(;.*$|\/\/.*$)|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?h?\b)|(%?[A-Za-z_.$][\w$.]*)/g
+      : /("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)|(\/\/.*$|#(?!include|define|pragma|ifn?def|endif|if|else).*$|\/\*.*?(?:\*\/|$))|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?[fFlLuU]?\b)|([A-Za-z_$][\w$]*)/g;
+    let m;
+    while ((m = re.exec(line))) {
+      out += esc(line.slice(i, m.index));
+      const [tok, s, cm, num, word] = m;
+      if (s) out += `<span class="tk-str">${esc(tok)}</span>`;
+      else if (cm && !(lang !== 'python' && lang !== 'asm' && cm[0] === '#')) out += `<span class="tk-com">${esc(tok)}</span>`;
+      else if (cm) out += esc(tok);
+      else if (num) out += `<span class="tk-num">${esc(tok)}</span>`;
+      else if (word) {
+        const w = word.replace(/^%/, '');
+        if (kw.has(w) || kw.has(w.toLowerCase()) && lang === 'asm') out += `<span class="tk-kw">${esc(tok)}</span>`;
+        else if (/^[A-Z]/.test(w) && lang !== 'asm') out += `<span class="tk-ty">${esc(tok)}</span>`;
+        else if (/^\s*\(/.test(line.slice(m.index + tok.length))) out += `<span class="tk-fn">${esc(tok)}</span>`;
+        else out += esc(tok);
+      }
+      i = m.index + tok.length;
+      if (tok === '') re.lastIndex++;
+    }
+    out += esc(line.slice(i));
+    if (lang === 'python') out = out.replace(/(^|[^"'\w])(#.*)$/, (x, a, b) => a + `<span class="tk-com">${b}</span>`);
+    void commentStart;
+    return out;
+  }
+  // multi-line aware: use analyzer preprocess to know block comments
+  function renderEditor() {
+    const lang = currentLang();
+    const lines = ta.value.split('\n');
+    let inBlock = false;
+    hl.innerHTML = lines.map((l, idx) => {
+      let html;
+      if (lang !== 'python' && lang !== 'asm' && (inBlock || /\/\*/.test(l))) {
+        const startIdx = inBlock ? 0 : l.indexOf('/*');
+        const endIdx = l.indexOf('*/', startIdx + (inBlock ? 0 : 2));
+        if (endIdx >= 0) { inBlock = false; html = highlightLine(l.slice(0, startIdx), lang) + `<span class="tk-com">${esc(l.slice(startIdx, endIdx + 2))}</span>` + highlightLine(l.slice(endIdx + 2), lang); }
+        else { inBlock = true; html = highlightLine(l.slice(0, startIdx), lang) + `<span class="tk-com">${esc(l.slice(startIdx))}</span>`; }
+      } else html = highlightLine(l, lang);
+      return activeLine === idx + 1 ? `<span class="line-on">${html || ' '}</span>` : html;
+    }).join('\n') + '\n';
+    gutter.innerHTML = lines.map((_, i) => `<div data-l="${i + 1}" class="${activeLine === i + 1 ? 'on' : ''}">${i + 1}</div>`).join('');
+    syncScroll();
+  }
+  function syncScroll() { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; gutter.scrollTop = ta.scrollTop; }
+  ta.addEventListener('scroll', syncScroll);
+  ta.addEventListener('input', () => { renderEditor(); store.set('codelens.code', ta.value); updateDetected(); });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const s = ta.selectionStart, en = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 4; renderEditor();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); }
+  });
+  gutter.addEventListener('click', (e) => { const l = e.target.dataset.l; if (l) focusLine(+l, true); });
+
+  function currentLang() { const v = $('lang').value; return v === 'auto' ? (A.detectLanguage(ta.value) || 'python') : v; }
+  function updateDetected() { const v = $('lang').value; const d = A.detectLanguage(ta.value); $('detected').textContent = v === 'auto' && ta.value.trim() ? (d ? `Detected: ${A.LANG_NAMES[d]}` : 'Language not recognised: pick one') : ''; }
+  $('lang').onchange = () => { renderEditor(); updateDetected(); store.set('codelens.lang', $('lang').value); if (result) run(); };
+
+  // ------------------------------------------------------------- tabs
+  document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+  function showTab(t) {
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
+    document.querySelectorAll('.tab-body').forEach((d) => d.classList.toggle('hidden', d.id !== 'tab-' + t));
+    if (t === 'flow' && result) renderFlow();
+  }
+
+  // ------------------------------------------------------------- examples
+  function loadExample() {
+    let lang = $('lang').value; if (lang === 'auto') lang = lastLang && window.CODE_EXAMPLES[lastLang] ? nextLang(lastLang) : 'python';
+    ta.value = window.CODE_EXAMPLES[lang]; lastLang = lang; renderEditor(); updateDetected(); store.set('codelens.code', ta.value); run();
+  }
+  const ORDER = ['python', 'javascript', 'c', 'cpp', 'java', 'asm'];
+  const nextLang = (l) => ORDER[(ORDER.indexOf(l) + 1) % ORDER.length];
+  $('exampleBtn').onclick = loadExample; $('tryExample').onclick = loadExample;
+  $('clearBtn').onclick = () => { ta.value = ''; result = null; renderEditor(); updateDetected(); $('lineList').innerHTML = ''; $('summary').classList.add('hidden'); $('emptyState').classList.remove('hidden'); setCounts(); ta.focus(); };
+
+  // ------------------------------------------------------------- run
+  $('explainBtn').onclick = () => run();
+  function run() {
+    const code = ta.value;
+    if (!code.trim()) { ta.focus(); return; }
+    const lang = currentLang(); lastLang = lang;
+    try { result = A.analyze(code, lang); } catch (err) { console.error(err); $('lineList').innerHTML = `<div class="issue warn"><span class="lvl">error</span><div>The analyzer could not read this code: ${esc(err.message)}</div></div>`; return; }
+    aiResult = null; aiLines = Object.create(null); chatHistory = []; $('chatLog').innerHTML = '';
+    $('emptyState').classList.add('hidden');
+    renderSummary(); renderLines(); renderVars(); renderFuncs(); renderIssues(); fillScopes(); setCounts();
+    if (!$('tab-flow').classList.contains('hidden')) renderFlow();
+    const s = AI.load(); if (s.enabled) runAI();
+  }
+
+  function setCounts() {
+    $('cVars').textContent = result ? result.symbols.variables.filter((v) => v.kind !== 'register').length || '' : '';
+    $('cFuncs').textContent = result ? result.symbols.functions.length || '' : '';
+    $('cIssues').textContent = result ? (result.symbols.issues.length + (aiResult && aiResult.bugs ? aiResult.bugs.length : 0)) || '' : '';
+  }
+
+  function renderSummary() {
+    const st = result.summary.stats;
+    const chips = [`${st.codeLines} code lines`, `${st.functions} functions`, `${st.variables} variables`, `${st.loops} loops`, `${st.decisions} decisions`, st.classes ? `${st.classes} classes` : null].filter(Boolean);
+    let html = `<div>${result.summary.html}</div><div class="stats">${chips.map((c) => `<span class="chip">${c}</span>`).join('')}</div>`;
+    if (aiResult && aiResult.summary) html += `<div class="ai-summary"><span class="kind" style="color:var(--ai);border-color:var(--ai)">AI</span>${esc(aiResult.summary)}</div>`;
+    html += `<div class="boost"><div class="boost-title">Want a deeper explanation?</div><div class="send-row" data-send></div></div>`;
+    $('summary').innerHTML = html; $('summary').classList.remove('hidden');
+    renderSendRows();
+  }
+
+  const KIND_LABEL = { function: 'function', class: 'class', if: 'decision', elif: 'decision', else: 'decision', for: 'loop', while: 'loop', do: 'loop', dowhile: 'loop', switch: 'decision', case: 'case', return: 'return', break: 'jump', continue: 'jump', assign: 'assign', declare: 'declare', output: 'output', input: 'input', import: 'import', define: 'macro', call: 'call', try: 'error handling', except: 'error handling', finally: 'error handling', throw: 'error', comment: 'comment', close: 'end', label: 'label', cjump: 'branch', jump: 'jump', compare: 'compare', syscall: 'system call', data: 'data', section: 'section', directive: 'directive' };
+  function renderLines() {
+    const lang = result.lang;
+    $('lineList').innerHTML = result.lines.map((l) => {
+      if (l.kind === 'blank') return '';
+      const ai = aiLines[l.n];
+      return `<div class="ln k-${l.kind}" data-l="${l.n}"><div class="num">${l.n}</div><div><pre>${highlightLine(l.raw, lang) || ' '}</pre><div class="ex">${Object.prototype.hasOwnProperty.call(KIND_LABEL, l.kind) ? `<span class="kind">${KIND_LABEL[l.kind]}</span>` : ''}${l.explain}</div>${l.comment && l.kind !== 'comment' ? `<div class="cm">Comment on this line: “${esc(l.comment)}”</div>` : ''}${ai ? `<div class="ai-ex">${esc(ai)}</div>` : ''}</div></div>`;
+    }).join('');
+    $('lineList').querySelectorAll('.ln').forEach((d) => d.onclick = () => focusLine(+d.dataset.l, false));
+  }
+
+  function focusLine(n, scrollList) {
+    activeLine = n; renderEditor();
+    const top = (n - 1) * 20; if (top < ta.scrollTop || top > ta.scrollTop + ta.clientHeight - 40) { ta.scrollTop = Math.max(0, top - ta.clientHeight / 3); syncScroll(); }
+    document.querySelectorAll('.ln.on').forEach((x) => x.classList.remove('on'));
+    const row = document.querySelector(`.ln[data-l="${n}"]`);
+    if (row) { row.classList.add('on'); if (scrollList) { showTab('explain'); row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+  }
+
+  // ------------------------------------------------------------- vars
+  const lineLinks = (arr, cls) => arr.map((n) => `<span class="lnk ${cls || ''}" data-l="${n}">${n}</span>`).join('');
+  function renderVars() {
+    const f = ($('varFilter').value || '').toLowerCase();
+    const vs = result.symbols.variables.filter((v) => !f || v.name.toLowerCase().includes(f) || v.scope.toLowerCase().includes(f) || String(v.type).toLowerCase().includes(f));
+    const ai = Object.create(null); (aiResult && aiResult.variables || []).forEach((v) => { if (v && v.name) ai[v.name] = v; });
+    $('varBody').innerHTML = vs.map((v) => {
+      const kindCls = v.kind === 'parameter' ? 'parameter' : v.kind === 'loop variable' ? 'loop' : v.kind === 'register' ? 'reg' : v.constant ? 'const' : '';
+      const type = v.type === '?' && ai[v.name] && ai[v.name].type ? `${esc(ai[v.name].type)} <span class="muted small">(AI)</span>` : v.type === '?' ? '<span class="muted">unknown</span>' : `<code>${esc(v.type)}</code>`;
+      const purpose = ai[v.name] && ai[v.name].purpose ? `<div class="muted small">${esc(ai[v.name].purpose)}</div>` : '';
+      return `<tr><td class="name">${esc(v.name)}${purpose}</td><td class="type">${type}</td><td><span class="badge ${kindCls}">${esc(v.constant && v.kind === 'variable' ? 'constant' : v.kind)}</span></td><td>${esc(v.scope)}</td><td>${lineLinks(v.assigned, 'set')}</td><td>${v.used.length ? lineLinks(v.used) : '<span class="muted small">never</span>'}</td><td class="vals" title="${esc(v.values.join(' | '))}">${esc(v.values.slice(0, 3).join(', '))}</td></tr>`;
+    }).join('') || `<tr><td colspan="7" class="muted">No variables found.</td></tr>`;
+    $('varNote').textContent = result.lang === 'asm' ? 'Registers and data labels act as the variables in assembly.' : '';
+    bindLinks($('varBody'));
+  }
+  $('varFilter').oninput = () => result && renderVars();
+  function bindLinks(el) { el.querySelectorAll('.lnk').forEach((x) => x.onclick = (e) => { e.stopPropagation(); focusLine(+x.dataset.l, true); }); }
+
+  // ------------------------------------------------------------- funcs
+  function renderFuncs() {
+    const { functions, classes } = result.symbols;
+    let html = '';
+    classes.forEach((k) => { html += `<div class="card"><h3>class ${esc(k.name)}</h3><dl><dt>Lines</dt><dd>${lineLinks([k.line])}–${k.endLine}</dd><dt>Methods</dt><dd>${functions.filter((f) => f.className === k.name).map((f) => esc(f.name)).join(', ') || '—'}</dd></dl></div>`; });
+    functions.forEach((f) => {
+      const sig = `${f.returnType ? f.returnType + ' ' : ''}${f.className ? f.className + '.' : ''}${f.name}(${f.params.join(', ')})`;
+      const callers = f.calledFrom.length ? f.calledFrom.map((c2) => `<span class="lnk" data-l="${c2.line}">${c2.line}</span>`).join('') : (f.entry ? '<span class="muted">program entry point</span>' : '<span class="muted">not called in this code</span>');
+      const badges = [f.entry ? '<span class="badge const">entry point</span>' : '', f.recursive ? '<span class="badge loop">recursive</span>' : '', f.className ? '<span class="badge parameter">method</span>' : ''].join(' ');
+      html += `<div class="card"><h3>${esc(f.name)} ${badges}</h3><div class="sig">${esc(sig)}</div><dl>
+        <dt>Lines</dt><dd>${lineLinks([f.line])}${f.endLine > f.line ? '–' + f.endLine : ''}</dd>
+        <dt>Parameters</dt><dd>${f.params.length ? f.params.map((p) => `<code>${esc(p)}</code>`).join(', ') : 'none'}</dd>
+        <dt>Returns</dt><dd>${f.returnType ? `<code>${esc(f.returnType)}</code>` : result.lang === 'python' || result.lang === 'javascript' ? (hasReturn(f) ? 'a value (type not declared)' : 'nothing') : '—'}</dd>
+        <dt>Called from</dt><dd>${callers}</dd>
+        <dt>Complexity</dt><dd>${f.complexity} <span class="muted small">(${f.complexity <= 4 ? 'simple' : f.complexity <= 9 ? 'moderate' : 'complex'})</span></dd>
+        </dl>${f.node || result.lang === 'asm' ? `<div class="row mt"><button class="ghost" data-flow="${result.symbols.functions.indexOf(f)}">Show flowchart</button></div>` : ''}</div>`;
+    });
+    $('funcList').innerHTML = html || '<p class="muted">No functions or classes defined.</p>';
+    bindLinks($('funcList'));
+    $('funcList').querySelectorAll('[data-flow]').forEach((b) => b.onclick = () => { $('flowScope').value = 'fn' + b.dataset.flow; showTab('flow'); });
+  }
+  function hasReturn(f) { return result.lines.some((l) => l.n > f.line && l.n <= f.endLine && l.kind === 'return' && /sends back/.test(l.explain)); }
+
+  // ------------------------------------------------------------- issues
+  function renderIssues() {
+    const list = result.symbols.issues.slice();
+    (aiResult && aiResult.bugs || []).forEach((b) => b && list.push({ level: 'ai', line: b.line || 0, text: `${esc(b.problem || '')}${b.fix ? `<div class="muted small">Fix: ${esc(b.fix)}</div>` : ''}` }));
+    list.sort((a, b) => a.line - b.line);
+    $('issueList').innerHTML = list.length ? list.map((i) => `<div class="issue ${i.level}"><span class="lvl">${i.level === 'ai' ? 'AI' : i.level}</span><div>${i.line ? `<span class="lnk" data-l="${i.line}">line ${i.line}</span> ` : ''}${i.text}</div></div>`).join('')
+      : '<p class="muted">No problems spotted by the static checks. (Connect an AI model for a deeper bug review.)</p>';
+    bindLinks($('issueList'));
+  }
+
+  // ------------------------------------------------------------- flow
+  function fillScopes() {
+    const sel = $('flowScope'); const prev = sel.value;
+    sel.innerHTML = F.scopes(result).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+  $('flowScope').onchange = () => renderFlow();
+  let flowSeq = 0;
+  if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: false }, themeVariables: { fontFamily: 'Inter, sans-serif', fontSize: '13px', lineColor: '#64748b' } });
+  async function renderFlow() {
+    const { code, lines } = F.build(result, $('flowScope').value);
+    $('flowSrc').textContent = code;
+    const el = $('flow');
+    if (!window.mermaid) { el.innerHTML = `<div class="flow-error">The chart library could not be loaded (offline?). The Mermaid source is below; you can paste it into <a href="https://mermaid.live" target="_blank" rel="noopener">mermaid.live</a>.</div>`; return; }
+    try {
+      const { svg } = await window.mermaid.render('flowsvg' + (++flowSeq), code);
+      el.innerHTML = svg; applyZoom();
+      el.querySelectorAll('.node').forEach((n) => {
+        const m = n.id.match(/-(n\d+)-/) || n.id.match(/(n\d+)/);
+        const ln = m && lines[m[1]];
+        if (ln) { n.addEventListener('click', () => { el.querySelectorAll('.node.hit').forEach((x) => x.classList.remove('hit')); n.classList.add('hit'); focusLine(ln, false); }); n.setAttribute('title', 'Line ' + ln); const t = document.createElementNS('http://www.w3.org/2000/svg', 'title'); t.textContent = 'Line ' + ln + ' (click to highlight)'; n.prepend(t); }
+      });
+    } catch (err) {
+      console.error(err);
+      el.innerHTML = `<div class="flow-error">Could not draw this flowchart (${esc(err.message || err)}). The generated Mermaid source is below.</div>`;
+    }
+  }
+  function applyZoom() { $('flow').style.transform = `scale(${zoom})`; $('zoomReset').textContent = Math.round(zoom * 100) + '%'; }
+  $('zoomIn').onclick = () => { zoom = Math.min(2.5, zoom + 0.15); applyZoom(); };
+  $('zoomOut').onclick = () => { zoom = Math.max(0.3, zoom - 0.15); applyZoom(); };
+  $('zoomReset').onclick = () => { zoom = 1; applyZoom(); };
+  $('dlSvg').onclick = () => {
+    const svg = $('flow').querySelector('svg'); if (!svg) return;
+    const blob = new Blob([svg.outerHTML], { type: 'image/svg+xml' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'flowchart.svg'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  // ------------------------------------------------------------- AI
+  function aiForm() {
+    const s = AI.load();
+    $('aiPreset').innerHTML = Object.entries(AI.PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
+    $('aiPreset').value = s.preset; $('aiProvider').value = s.provider; $('aiBase').value = s.baseUrl; $('aiModel').value = s.model; $('aiKey').value = s.apiKey; $('aiRoute').value = s.route; $('aiEnabled').checked = s.enabled;
+    updatePill(s.enabled ? 'on' : '');
+    toggleAdv();
+  }
+  function toggleAdv() { const builtin = $('aiProvider').value === 'builtin'; document.querySelectorAll('.form .adv').forEach((l) => { l.hidden = builtin && !/API style/.test(l.textContent); }); }
+  function readForm() { return { enabled: $('aiEnabled').checked, preset: $('aiPreset').value, provider: $('aiProvider').value, baseUrl: $('aiBase').value.trim(), model: $('aiModel').value.trim(), apiKey: $('aiKey').value.trim(), route: $('aiRoute').value }; }
+  function persist() { const s = readForm(); AI.save(s); updatePill(s.enabled ? 'on' : ''); return s; }
+  function updatePill(state) { const p = $('aiBtn'); p.classList.toggle('on', state === 'on'); p.classList.toggle('err', state === 'err'); $('aiLabel').textContent = state === 'on' ? 'AI: ' + (AI.load().provider === 'builtin' ? 'free' : AI.load().model || 'on') : state === 'err' ? 'AI error' : 'AI off'; }
+  $('aiPreset').onchange = () => { const p = AI.PRESETS[$('aiPreset').value]; $('aiProvider').value = p.provider; $('aiBase').value = p.baseUrl; $('aiModel').value = p.model; persist(); toggleAdv(); };
+  $('aiProvider').addEventListener('change', toggleAdv);
+  ['aiProvider', 'aiBase', 'aiModel', 'aiKey', 'aiRoute', 'aiEnabled'].forEach((id) => $(id).addEventListener('change', persist));
+  $('aiBtn').onclick = () => showTab('ai');
+  const status = (html, cls) => { const s = $('aiStatus'); s.innerHTML = html; s.className = 'status small ' + (cls || 'muted'); };
+  $('aiTest').onclick = async () => {
+    const s = persist(); status('<span class="spin"></span>Connecting…');
+    try {
+      const models = await AI.listModels(s);
+      $('aiModels').innerHTML = models.map((m) => `<option value="${esc(m)}">`).join('');
+      const has = models.includes(s.model) || models.some((m) => m.startsWith(s.model));
+      status(`Connected. ${models.length} model${models.length === 1 ? '' : 's'} available${models.length ? ': ' + esc(models.slice(0, 6).join(', ')) + (models.length > 6 ? '…' : '') : ''}.${!has && models.length ? ` <b>${esc(s.model)}</b> is not installed${s.provider === 'ollama' ? ` (run <code>ollama pull ${esc(s.model)}</code>)` : ''}.` : ''}`, 'ok');
+    } catch (e) { status(esc(e.message), 'bad'); updatePill('err'); }
+  };
+  $('aiRun').onclick = () => { if (!result) run(); if (!$('aiEnabled').checked) { $('aiEnabled').checked = true; persist(); } runAI(); };
+
+  let aiAbort = null;
+  async function runAI() {
+    if (!result) return;
+    const s = AI.load(); if (s.provider !== 'builtin' && (!s.model || !s.baseUrl)) { status('Pick a server URL and model first.', 'bad'); return; }
+    if (aiAbort) aiAbort.abort();
+    aiAbort = new AbortController();
+    const snapshot = result;
+    status(`<span class="spin"></span>${s.provider === 'builtin' ? 'Asking the free AI… this usually takes 10–30 seconds.' : `Asking ${esc(s.model)}… local models can take 10–60 seconds.`}`);
+    $('aiRun').disabled = true;
+    $('aiOut').innerHTML = '<span class="spin"></span>Thinking…';
+    const facts = [
+      'Functions: ' + (snapshot.symbols.functions.map((f) => `${f.name}(${f.params.join(', ')}) lines ${f.line}-${f.endLine}`).join('; ') || 'none'),
+      'Variables: ' + (snapshot.symbols.variables.filter((v) => v.kind !== 'register').slice(0, 40).map((v) => `${v.name}:${v.type} [${v.scope}]`).join(', ') || 'none'),
+      'Static issues: ' + (snapshot.symbols.issues.map((i) => `line ${i.line}: ${i.text.replace(/<[^>]+>/g, '')}`).join('; ') || 'none')
+    ].join('\n');
+    try {
+      const r = await AI.explain(s, ta.value, snapshot.langName, facts, aiAbort.signal);
+      if (snapshot !== result) return;
+      aiResult = r; aiLines = Object.create(null);
+      (r.lines || []).forEach((x) => { if (x && x.line && x.explanation) aiLines[+x.line] = x.explanation; });
+      renderSummary(); renderLines(); renderVars(); renderIssues(); setCounts(); renderAIOut();
+      status(`Done. The model explained ${Object.keys(aiLines).length} lines.`, 'ok'); updatePill('on');
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      $('aiOut').innerHTML = `<span class="muted">No AI result. The built-in explanation is still shown.</span>`;
+      status(esc(e.message), 'bad'); updatePill('err');
+    } finally { $('aiRun').disabled = false; }
+  }
+  function renderAIOut() {
+    const r = aiResult; if (!r) return;
+    let h = '';
+    if (r.summary) h += `<h4>Summary</h4><p>${esc(r.summary)}</p>`;
+    if (r.bugs && r.bugs.length) h += `<h4>Possible bugs</h4><ul>${r.bugs.map((b) => `<li>${b.line ? `<span class="lnk" data-l="${+b.line}">line ${+b.line}</span> ` : ''}${esc(b.problem || '')}${b.fix ? ` <span class="muted">Fix: ${esc(b.fix)}</span>` : ''}</li>`).join('')}</ul>`;
+    if (r.improvements && r.improvements.length) h += `<h4>Ideas to improve it</h4><ul>${r.improvements.map((x) => `<li>${esc(typeof x === 'string' ? x : JSON.stringify(x))}</li>`).join('')}</ul>`;
+    if (r.example_run) h += `<h4>Example run</h4><pre class="sig">${esc(typeof r.example_run === 'string' ? r.example_run : JSON.stringify(r.example_run, null, 2))}</pre>`;
+    $('aiOut').innerHTML = h || esc(JSON.stringify(r)); $('aiOut').classList.remove('muted'); bindLinks($('aiOut'));
+  }
+  $('chatForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const q = $('chatInput').value.trim(); if (!q) return;
+    if (!ta.value.trim()) { status('Paste some code first.', 'bad'); return; }
+    const s = persist(); $('chatInput').value = '';
+    const log = $('chatLog');
+    log.insertAdjacentHTML('beforeend', `<div class="msg user">${esc(q)}</div><div class="msg bot"><span class="spin"></span>Thinking…</div>`);
+    const bot = log.lastElementChild; log.scrollTop = log.scrollHeight;
+    try {
+      const ans = await AI.ask(s, ta.value, (result || { langName: A.LANG_NAMES[currentLang()] }).langName, chatHistory.slice(-8), q);
+      chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: ans });
+      bot.textContent = ans;
+    } catch (err) { bot.innerHTML = `<span style="color:#dc2626">${esc(err.message)}</span>`; }
+    log.scrollTop = log.scrollHeight;
+  };
+
+  // ------------------------------------------------- send to other AIs
+  let freeAI = false;
+  function renderSendRows() {
+    document.querySelectorAll('[data-send]').forEach((row) => {
+      row.innerHTML = (freeAI ? '<button class="primary" data-go="free">Explain with free AI</button>' : '') +
+        '<button class="ghost brand-btn" data-go="claude"><span class="bd claude"></span>Claude</button>' +
+        '<button class="ghost brand-btn" data-go="chatgpt"><span class="bd chatgpt"></span>ChatGPT</button>' +
+        '<button class="ghost brand-btn" data-go="gemini"><span class="bd gemini"></span>Gemini</button>' +
+        '<button class="ghost" data-go="copy">Copy prompt</button>';
+      row.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => sendTo(b.dataset.go));
+    });
+  }
+  function currentPrompt() {
+    if (!result || !ta.value.trim()) return null;
+    return window.PromptKit.build(result, ta.value);
+  }
+  async function sendTo(where) {
+    if (!result) run();
+    const prompt = currentPrompt();
+    if (!prompt) { toast('Paste some code first.'); return; }
+    if (where === 'free') { const s = Object.assign(AI.load(), { provider: 'builtin', preset: 'builtin', model: 'auto', baseUrl: '' }); AI.save(s); aiForm(); showTab('ai'); runAI(); return; }
+    if (where === 'copy') { const ok = await window.PromptKit.copy(prompt); toast(ok ? 'Prompt copied. Paste it into any AI chat.' : 'Could not copy automatically. Open the AI tutor tab and copy the prompt from there.'); return; }
+    const r = window.PromptKit.open(where, prompt);
+    const ok = await r.copied;
+    if (r.fits) toast(`Opening ${r.name} with your prompt filled in. Press Enter there to send it.`);
+    else toast(ok ? `Opening ${r.name}. Your prompt is copied: paste it (Ctrl+V / ⌘V) and press Enter.` : `Opening ${r.name}. Copy the prompt from the AI tutor tab and paste it there.`, 7000);
+  }
+  $('promptDetails').addEventListener('toggle', () => { if ($('promptDetails').open) $('promptPrev').value = currentPrompt() || 'Paste some code and press “Explain code” first.'; });
+  let toastTimer = null;
+  function toast(msg, ms = 4500) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms); }
+
+  // ------------------------------------------------------------- init
+  if (window.CODELENS_DEMO) {
+    $('dlSvg').classList.add('hidden');
+    status('This hosted demo cannot reach a model on your computer. Download the project and run <code>node server.js</code> to use Ollama or another open-source model; the built-in explanations, flowcharts and variable tables work here as they are.', 'muted');
+  }
+  aiForm();
+  AI.siteHealth().then((h) => { freeAI = !!h.builtinAI; renderSendRows(); });
+  renderSendRows();
+  const savedLang = store.get('codelens.lang', 'auto'); $('lang').value = savedLang;
+  const saved = store.get('codelens.code', '');
+  ta.value = saved || window.CODE_EXAMPLES.python;
+  renderEditor(); updateDetected(); run();
+})();

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeLens Explainer</title>
+  <meta name="description" content="Paste Python, JavaScript, C, C++, Java or Assembly code and get a line-by-line explanation, a flowchart and a variable analysis.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 15l5.5 5.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M8 8.5l-2 1.5 2 1.5M12 8.5l2 1.5-2 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>CodeLens</span>
+    </div>
+    <div class="controls">
+      <label class="sr" for="lang">Language</label>
+      <select id="lang" title="Language">
+        <option value="auto">Auto-detect</option>
+        <option value="python">Python</option>
+        <option value="javascript">JavaScript</option>
+        <option value="c">C</option>
+        <option value="cpp">C++</option>
+        <option value="java">Java</option>
+        <option value="asm">Assembly (x86/ARM)</option>
+      </select>
+      <button id="exampleBtn" class="ghost" title="Load an example program">Example</button>
+      <button id="explainBtn" class="primary" title="Ctrl/⌘ + Enter">Explain code</button>
+      <button id="aiBtn" class="ghost ai-pill" title="AI settings"><span class="dot"></span><span id="aiLabel">AI off</span></button>
+      <button id="themeBtn" class="ghost icon" title="Toggle theme" aria-label="Toggle theme"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="currentColor"/></svg></button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="pane editor-pane">
+      <div class="pane-head">
+        <span>Your code</span>
+        <span class="muted" id="detected"></span>
+        <span class="spacer"></span>
+        <button id="clearBtn" class="link">Clear</button>
+      </div>
+      <div class="editor" id="editor">
+        <div class="gutter" id="gutter" aria-hidden="true"></div>
+        <div class="code-wrap">
+          <pre class="hl" id="hl" aria-hidden="true"></pre>
+          <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste or type your code here, then press “Explain code”…"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane result-pane">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="explain" class="active">Line by line</button>
+        <button role="tab" data-tab="flow">Flowchart</button>
+        <button role="tab" data-tab="vars">Variables <span class="count" id="cVars"></span></button>
+        <button role="tab" data-tab="funcs">Functions <span class="count" id="cFuncs"></span></button>
+        <button role="tab" data-tab="issues">Issues <span class="count" id="cIssues"></span></button>
+        <button role="tab" data-tab="ai">AI tutor</button>
+      </nav>
+
+      <div class="tab-body" id="tab-explain">
+        <div class="empty" id="emptyState">
+          <h2>Understand any code, line by line</h2>
+          <p>Paste Python, JavaScript, C, C++, Java or Assembly on the left and press <b>Explain code</b>. You'll get a plain-English explanation of every line, a flowchart of how the program runs, and a table of every variable and function.</p>
+          <p class="muted">Free, no sign-up. Want more depth? Use the free built-in AI, or send a ready-made expert prompt to Claude, ChatGPT or Gemini with one click.</p>
+          <button class="primary" id="tryExample">Try an example</button>
+        </div>
+        <div id="summary" class="summary hidden"></div>
+        <div id="lineList" class="line-list"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-flow">
+        <div class="flow-bar">
+          <label for="flowScope" class="muted">Show</label>
+          <select id="flowScope"></select>
+          <span class="spacer"></span>
+          <button class="ghost icon" id="zoomOut" title="Zoom out">−</button>
+          <button class="ghost icon" id="zoomReset" title="Reset zoom">100%</button>
+          <button class="ghost icon" id="zoomIn" title="Zoom in">+</button>
+          <button class="ghost" id="dlSvg" title="Download SVG">Download</button>
+        </div>
+        <div class="legend">
+          <span><i class="lg term"></i>Start / End</span><span><i class="lg proc"></i>Step</span><span><i class="lg dec"></i>Decision</span><span><i class="lg loop"></i>Loop</span><span><i class="lg io"></i>Input / Output</span><span><i class="lg call"></i>Function call</span><span><i class="lg ret"></i>Return</span>
+        </div>
+        <div class="flow-wrap" id="flowWrap"><div id="flow" class="flow"></div></div>
+        <details class="mermaid-src"><summary>Mermaid source</summary><pre id="flowSrc"></pre></details>
+      </div>
+
+      <div class="tab-body hidden" id="tab-vars">
+        <div class="flow-bar"><input id="varFilter" type="search" placeholder="Filter variables…"><span class="spacer"></span><span class="muted" id="varNote"></span></div>
+        <div class="table-wrap"><table class="vars"><thead><tr><th>Name</th><th>Type</th><th>Kind</th><th>Scope</th><th>Set on line</th><th>Used on line</th><th>Values</th></tr></thead><tbody id="varBody"></tbody></table></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-funcs"><div id="funcList" class="cards"></div></div>
+      <div class="tab-body hidden" id="tab-issues"><div id="issueList"></div></div>
+
+      <div class="tab-body hidden" id="tab-ai">
+        <div class="ai-grid">
+          <div class="card">
+            <h3>Deeper explanation</h3>
+            <p class="muted small">Send your code with a ready-made expert prompt (it includes everything the analyzer found) to the AI you already use.</p>
+            <div class="send-row" data-send></div>
+            <details class="prompt-prev" id="promptDetails"><summary>See or copy the prompt</summary><textarea id="promptPrev" readonly aria-label="Generated prompt"></textarea></details>
+            <h3 class="mt">AI model</h3>
+            <p class="muted small">“Free AI on this website” runs open-source models (Qwen2.5-Coder, Llama) on Cloudflare at no cost. You can also use <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> on your own computer, or any OpenAI-compatible server. Your code is sent only to the model you pick.</p>
+            <label class="chk"><input type="checkbox" id="aiEnabled"> Run the AI automatically every time I press “Explain code”</label>
+            <div class="form">
+              <label>Preset<select id="aiPreset"></select></label>
+              <label class="adv">API style<select id="aiProvider"><option value="builtin">Free AI on this website</option><option value="ollama">Ollama API</option><option value="openai">OpenAI-compatible</option></select></label>
+              <label class="adv">Server URL<input id="aiBase" type="url"></label>
+              <label class="adv">Model<input id="aiModel" list="aiModels"><datalist id="aiModels"></datalist></label>
+              <label class="adv">API key <span class="muted">(hosted only)</span><input id="aiKey" type="password" autocomplete="off" placeholder="not needed for local models"></label>
+              <label class="adv">Connection<select id="aiRoute"><option value="auto">Auto (direct, then server proxy)</option><option value="direct">Direct from browser</option><option value="proxy">Through server.js proxy</option></select></label>
+            </div>
+            <div class="row"><button class="ghost" id="aiTest">Test connection</button><button class="primary" id="aiRun">Run AI explanation</button></div>
+            <div id="aiStatus" class="status muted small"></div>
+          </div>
+          <div class="card">
+            <h3>AI insights</h3>
+            <div id="aiOut" class="ai-out muted">Run the AI explanation to see a summary, bugs, improvements and an example run. Line explanations from the model appear in the “Line by line” tab under each line.</div>
+            <h3 class="mt">Ask about this code</h3>
+            <div id="chatLog" class="chat"></div>
+            <form id="chatForm" class="chat-form"><input id="chatInput" placeholder="e.g. Why does the loop start at 2?" autocomplete="off"><button class="primary">Ask</button></form>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="vendor/mermaid.min.js"></script>
+  <script src="js/examples.js"></script>
+  <script src="js/analyzer.js"></script>
+  <script src="js/flowchart.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/prompt.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
