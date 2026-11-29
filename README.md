@@ -1,7 +1,11 @@
-# CodeLens: code explainer
+# CodeLens: online compiler and code explainer
 
 Paste code in **Python, JavaScript, C, C++, Java or Assembly** and get:
 
+- **Run your code (online compiler)**: press **Run** (or Ctrl/⌘ + Enter) to see the program's output, errors and exit code, with an **Input** box for programs that read from the keyboard (`input()`, `scanf`, `cin`, `Scanner`, `prompt()`, `readline`). Error lines are highlighted and clickable, and an **Explain this error** button asks the AI about it.
+  - JavaScript runs in your browser in a Web Worker (stopped after 10 seconds).
+  - Simple x86-64 NASM programs run in a built-in simulator (`public/js/asm-sim.js`).
+  - C, C++, Java, Python and other assembly run on [Compiler Explorer](https://godbolt.org) through the Worker's `/api/run` endpoint (free, no key; the newest stable GCC, JDK, CPython and NASM are picked automatically).
 - **Line-by-line explanation** in plain English (every line, including loops, conditions, I/O, pointers, syscalls…)
 - **Flowchart** of the control flow (whole program or one function at a time), rendered with Mermaid. Click a box to jump to its line; download as SVG.
 - **Variables table**: name, type (declared or inferred), kind (variable / parameter / loop variable / constant / attribute / register), scope, lines where it is set and where it is used, and sample values.
@@ -80,6 +84,14 @@ Open http://localhost:3000 → **AI tutor** → Server URL `http://ollama:11434`
 | `AI_API_KEY` | — | Key used when the browser sends none (keeps the key off the client) |
 | `ALLOWED_AI_HOSTS` | localhost + known AI hosts | Hosts the proxy may contact; `*` allows any (don't do that on a public server) |
 
+### Running code: settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RUN_API_BASE` | `https://godbolt.org` | Compiler Explorer server used by `/api/run` (you can self-host Compiler Explorer and point this at it) |
+
+`/api/run` rejects other websites, code over 50,000 characters and more than 15 runs per minute per visitor.
+
 ## Project layout
 
 ```
@@ -88,13 +100,15 @@ public/             the website (what Cloudflare serves)
   styles.css        styles (light + dark)
   _headers          security headers (applied by Cloudflare)
 src/worker.js       Cloudflare Worker: routes /api/* and serves public/
-functions/api/      API handlers: chat.js (free AI, origin check, size + rate limits), health.js
+functions/api/      API handlers: chat.js (free AI, origin check, size + rate limits), health.js, run.js + run-core.mjs (runs code on Compiler Explorer)
 wrangler.toml       Cloudflare settings (assets folder + Workers AI binding)
 public/js/analyzer.js      static analyzer: comments/strings, line classifier, block tree, symbol table, issues
 public/js/flowchart.js     block tree -> Mermaid flowchart (structured code and assembly jumps)
 public/js/prompt.js        builds the expert prompt and opens Claude / ChatGPT / Gemini
 public/js/ai.js            free built-in AI, Ollama / OpenAI-compatible client + prompts
-public/js/app.js           UI (editor with highlighting, tabs, tables, AI tutor)
+public/js/runner.js        runs programs (browser worker for JS, simulator, /api/run)
+js/asm-sim.js       small x86-64 simulator for NASM programs
+js/app.js           UI (editor with highlighting, tabs, tables, AI tutor)
 public/js/examples.js      example programs for each language
 public/vendor/mermaid.min.js  Mermaid 10.9.1 (MIT), bundled so the site works offline
 server.js           local zero-dependency server (serves public/, AI proxy, /api/chat via AI_BASE_URL)

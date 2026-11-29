@@ -21,7 +21,7 @@ const DEFAULT_BASE = process.env.AI_BASE_URL || '';
 const DEFAULT_PROVIDER = process.env.AI_PROVIDER || '';
 const SERVER_KEY = process.env.AI_API_KEY || '';
 const DEFAULT_MODEL = process.env.AI_MODEL || 'qwen2.5-coder:7b';
-const SECURITY = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'self'; object-src 'none'" };
+const SECURITY = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'" };
 const ALLOWED = (process.env.ALLOWED_AI_HOSTS || 'localhost,127.0.0.1,::1,host.docker.internal,ollama,openrouter.ai,api.groq.com,api.together.xyz,api.deepinfra.com,api-inference.huggingface.co,router.huggingface.co')
   .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 
@@ -77,6 +77,18 @@ async function builtinChat(req, res) {
   } catch (e) { send(res, 502, { error: 'Could not reach the model server at ' + base }); }
 }
 
+// Runs C, C++, Java, Python and Assembly on Compiler Explorer (same code as the Cloudflare Worker).
+const RUN_BASE = process.env.RUN_API_BASE || 'https://godbolt.org';
+let runCore = null;
+async function runHandler(req, res) {
+  let body; try { body = JSON.parse(await readBody(req, 70000)); } catch (e) { return send(res, 400, { error: 'Invalid request' }); }
+  try {
+    runCore = runCore || await import('./functions/api/run-core.mjs');
+    const { status, body: out } = await runCore.runCode(body || {}, { base: RUN_BASE });
+    send(res, status, out);
+  } catch (e) { send(res, 500, { error: 'Could not run the code: ' + e.message }); }
+}
+
 function serveStatic(req, res) {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p === '/') p = '/index.html';
@@ -94,6 +106,7 @@ const server = http.createServer((req, res) => {
   if (p === '/api/health') return send(res, 200, { ok: true, proxy: true, builtinAI: !!DEFAULT_BASE, host: 'local' });
   if (p === '/api/chat' && req.method === 'POST') return builtinChat(req, res);
   if (p === '/api/ai' && req.method === 'POST') return proxy(req, res);
+  if (p === '/api/run' && req.method === 'POST') return runHandler(req, res);
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   serveStatic(req, res);
 });

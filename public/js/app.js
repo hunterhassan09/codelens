@@ -7,7 +7,8 @@
   const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } } };
 
   const ta = $('code'), hl = $('hl'), gutter = $('gutter');
-  let result = null; let aiResult = null; let aiLines = Object.create(null); let chatHistory = []; let zoom = 1; let activeLine = null; let lastLang = null;
+  const R = window.CodeRunner;
+  let result = null; let aiResult = null; let lastRun = null; let errLines = new Set(); let running = null; let aiLines = Object.create(null); let chatHistory = []; let zoom = 1; let activeLine = null; let lastLang = null;
 
   // ------------------------------------------------------------- theme
   const applyTheme = (t) => { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); };
@@ -68,21 +69,21 @@
         if (endIdx >= 0) { inBlock = false; html = highlightLine(l.slice(0, startIdx), lang) + `<span class="tk-com">${esc(l.slice(startIdx, endIdx + 2))}</span>` + highlightLine(l.slice(endIdx + 2), lang); }
         else { inBlock = true; html = highlightLine(l.slice(0, startIdx), lang) + `<span class="tk-com">${esc(l.slice(startIdx))}</span>`; }
       } else html = highlightLine(l, lang);
-      return activeLine === idx + 1 ? `<span class="line-on">${html || ' '}</span>` : html;
+      return activeLine === idx + 1 ? `<span class="line-on">${html || ' '}</span>` : errLines.has(idx + 1) ? `<span class="line-err">${html || ' '}</span>` : html;
     }).join('\n') + '\n';
-    gutter.innerHTML = lines.map((_, i) => `<div data-l="${i + 1}" class="${activeLine === i + 1 ? 'on' : ''}">${i + 1}</div>`).join('');
+    gutter.innerHTML = lines.map((_, i) => `<div data-l="${i + 1}" class="${activeLine === i + 1 ? 'on' : errLines.has(i + 1) ? 'err' : ''}">${i + 1}</div>`).join('');
     syncScroll();
   }
   function syncScroll() { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; gutter.scrollTop = ta.scrollTop; }
   ta.addEventListener('scroll', syncScroll);
-  ta.addEventListener('input', () => { renderEditor(); store.set('codelens.code', ta.value); updateDetected(); });
+  ta.addEventListener('input', () => { if (errLines.size) errLines = new Set(); renderEditor(); store.set('codelens.code', ta.value); updateDetected(); if (lastRun) $('runMeta').textContent = 'Code changed since this run'; updateInputHint(); });
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {
       e.preventDefault();
       const s = ta.selectionStart, en = ta.selectionEnd;
       ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 4; renderEditor();
     }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runAll(); }
   });
   gutter.addEventListener('click', (e) => { const l = e.target.dataset.l; if (l) focusLine(+l, true); });
 
@@ -99,17 +100,22 @@
   }
 
   // ------------------------------------------------------------- examples
-  function loadExample() {
-    let lang = $('lang').value; if (lang === 'auto') lang = lastLang && window.CODE_EXAMPLES[lastLang] ? nextLang(lastLang) : 'python';
-    ta.value = window.CODE_EXAMPLES[lang]; lastLang = lang; renderEditor(); updateDetected(); store.set('codelens.code', ta.value); run();
+  // sample keyboard input for the examples that read input
+  const EXAMPLE_INPUT = { python: '30\n', c: '1\n', java: '3\n95\n82\n67\n', javascript: '', cpp: '', asm: '' };
+  function loadExample(lang) {
+    if (!lang) { const v = $('lang').value; lang = v !== 'auto' ? v : 'python'; }
+    ta.value = window.CODE_EXAMPLES[lang]; lastLang = lang;
+    $('stdin').value = EXAMPLE_INPUT[lang] || ''; saveStdin();
+    if ($('lang').value !== 'auto') { $('lang').value = lang; store.set('codelens.lang', lang); }
+    store.set('codelens.code', ta.value); errLines = new Set(); renderEditor(); updateDetected();
+    runAll();
   }
-  const ORDER = ['python', 'javascript', 'c', 'cpp', 'java', 'asm'];
-  const nextLang = (l) => ORDER[(ORDER.indexOf(l) + 1) % ORDER.length];
-  $('exampleBtn').onclick = loadExample; $('tryExample').onclick = loadExample;
-  $('clearBtn').onclick = () => { ta.value = ''; result = null; renderEditor(); updateDetected(); $('lineList').innerHTML = ''; $('summary').classList.add('hidden'); $('emptyState').classList.remove('hidden'); setCounts(); ta.focus(); };
+  $('exampleSel').onchange = () => { const v = $('exampleSel').value; $('exampleSel').value = ''; if (v) loadExample(v); };
+  $('tryExample').onclick = () => loadExample('python');
+  $('clearBtn').onclick = () => { ta.value = ''; result = null; lastRun = null; errLines = new Set(); store.set('codelens.code', ''); renderEditor(); updateDetected(); $('lineList').innerHTML = ''; $('summary').classList.add('hidden'); $('emptyState').classList.remove('hidden'); setCounts(); resetConsole(); updateInputHint(); ta.focus(); };
 
   // ------------------------------------------------------------- run
-  $('explainBtn').onclick = () => run();
+  $('runBtn').onclick = () => runAll();
   function run() {
     const code = ta.value;
     if (!code.trim()) { ta.focus(); return; }
@@ -117,7 +123,7 @@
     try { result = A.analyze(code, lang); } catch (err) { console.error(err); $('lineList').innerHTML = `<div class="issue warn"><span class="lvl">error</span><div>The analyzer could not read this code: ${esc(err.message)}</div></div>`; return; }
     aiResult = null; aiLines = Object.create(null); chatHistory = []; $('chatLog').innerHTML = '';
     $('emptyState').classList.add('hidden');
-    renderSummary(); renderLines(); renderVars(); renderFuncs(); renderIssues(); fillScopes(); setCounts();
+    renderSummary(); renderLines(); renderVars(); renderFuncs(); renderIssues(); fillScopes(); setCounts(); updateInputHint();
     if (!$('tab-flow').classList.contains('hidden')) renderFlow();
     const s = AI.load(); if (s.enabled) runAI();
   }
@@ -125,7 +131,7 @@
   function setCounts() {
     $('cVars').textContent = result ? result.symbols.variables.filter((v) => v.kind !== 'register').length || '' : '';
     $('cFuncs').textContent = result ? result.symbols.functions.length || '' : '';
-    $('cIssues').textContent = result ? (result.symbols.issues.length + (aiResult && aiResult.bugs ? aiResult.bugs.length : 0)) || '' : '';
+    $('cIssues').textContent = result ? (result.symbols.issues.length + (aiResult && aiResult.bugs ? aiResult.bugs.length : 0) + (runIssue() ? 1 : 0)) || '' : '';
   }
 
   function renderSummary() {
@@ -133,6 +139,10 @@
     const chips = [`${st.codeLines} code lines`, `${st.functions} functions`, `${st.variables} variables`, `${st.loops} loops`, `${st.decisions} decisions`, st.classes ? `${st.classes} classes` : null].filter(Boolean);
     let html = `<div>${result.summary.html}</div><div class="stats">${chips.map((c) => `<span class="chip">${c}</span>`).join('')}</div>`;
     if (aiResult && aiResult.summary) html += `<div class="ai-summary"><span class="kind" style="color:var(--ai);border-color:var(--ai)">AI</span>${esc(aiResult.summary)}</div>`;
+    if (lastRun && lastRun.code === ta.value) {
+      const o = (lastRun.res.stdout || '') + (lastRun.res.stderr ? (lastRun.res.stdout ? '\n' : '') + lastRun.res.stderr : '');
+      html += `<div class="run-recap"><b>When you ran it</b> <span class="run-state ${stateOf(lastRun.res).cls}">${esc(stateOf(lastRun.res).label)}</span><pre>${esc(o.slice(0, 4000)) || '<span class="muted">(no output)</span>'}</pre></div>`;
+    }
     html += `<div class="boost"><div class="boost-title">Want a deeper explanation?</div><div class="send-row" data-send></div></div>`;
     $('summary').innerHTML = html; $('summary').classList.remove('hidden');
     renderSendRows();
@@ -144,7 +154,7 @@
     $('lineList').innerHTML = result.lines.map((l) => {
       if (l.kind === 'blank') return '';
       const ai = aiLines[l.n];
-      return `<div class="ln k-${l.kind}" data-l="${l.n}"><div class="num">${l.n}</div><div><pre>${highlightLine(l.raw, lang) || ' '}</pre><div class="ex">${Object.prototype.hasOwnProperty.call(KIND_LABEL, l.kind) ? `<span class="kind">${KIND_LABEL[l.kind]}</span>` : ''}${l.explain}</div>${l.comment && l.kind !== 'comment' ? `<div class="cm">Comment on this line: “${esc(l.comment)}”</div>` : ''}${ai ? `<div class="ai-ex">${esc(ai)}</div>` : ''}</div></div>`;
+      return `<div class="ln k-${l.kind}${errLines.has(l.n) ? ' has-err' : ''}" data-l="${l.n}"><div class="num">${l.n}</div><div><pre>${highlightLine(l.raw, lang) || ' '}</pre><div class="ex">${Object.prototype.hasOwnProperty.call(KIND_LABEL, l.kind) ? `<span class="kind">${KIND_LABEL[l.kind]}</span>` : ''}${l.explain}</div>${l.comment && l.kind !== 'comment' ? `<div class="cm">Comment on this line: “${esc(l.comment)}”</div>` : ''}${ai ? `<div class="ai-ex">${esc(ai)}</div>` : ''}</div></div>`;
     }).join('');
     $('lineList').querySelectorAll('.ln').forEach((d) => d.onclick = () => focusLine(+d.dataset.l, false));
   }
@@ -201,10 +211,11 @@
   // ------------------------------------------------------------- issues
   function renderIssues() {
     const list = result.symbols.issues.slice();
+    const ri = runIssue(); if (ri) list.push(ri);
     (aiResult && aiResult.bugs || []).forEach((b) => b && list.push({ level: 'ai', line: b.line || 0, text: `${esc(b.problem || '')}${b.fix ? `<div class="muted small">Fix: ${esc(b.fix)}</div>` : ''}` }));
     list.sort((a, b) => a.line - b.line);
     $('issueList').innerHTML = list.length ? list.map((i) => `<div class="issue ${i.level}"><span class="lvl">${i.level === 'ai' ? 'AI' : i.level}</span><div>${i.line ? `<span class="lnk" data-l="${i.line}">line ${i.line}</span> ` : ''}${i.text}</div></div>`).join('')
-      : '<p class="muted">No problems spotted by the static checks. (Connect an AI model for a deeper bug review.)</p>';
+      : '<div class="issues-empty"><b>No problems spotted.</b><p class="muted small">The quick checks found nothing. Run the program to catch runtime errors, or use Ask AI for a deeper bug review.</p></div>';
     bindLinks($('issueList'));
   }
 
@@ -216,7 +227,7 @@
   }
   $('flowScope').onchange = () => renderFlow();
   let flowSeq = 0;
-  if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: false }, themeVariables: { fontFamily: 'Inter, sans-serif', fontSize: '13px', lineColor: '#64748b' } });
+  if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: false }, themeVariables: { fontFamily: 'Geist, system-ui, sans-serif', fontSize: '13px', lineColor: '#64748b' } });
   async function renderFlow() {
     const { code, lines } = F.build(result, $('flowScope').value);
     $('flowSrc').textContent = code;
@@ -340,7 +351,7 @@
   }
   function currentPrompt() {
     if (!result || !ta.value.trim()) return null;
-    return window.PromptKit.build(result, ta.value);
+    return window.PromptKit.build(result, ta.value, { run: lastRun && lastRun.code === ta.value ? lastRun.res : null, stdin: $('stdin').value });
   }
   async function sendTo(where) {
     if (!result) run();
@@ -353,9 +364,127 @@
     if (r.fits) toast(`Opening ${r.name} with your prompt filled in. Press Enter there to send it.`);
     else toast(ok ? `Opening ${r.name}. Your prompt is copied: paste it (Ctrl+V / ⌘V) and press Enter.` : `Opening ${r.name}. Copy the prompt from the AI tutor tab and paste it there.`, 7000);
   }
-  $('promptDetails').addEventListener('toggle', () => { if ($('promptDetails').open) $('promptPrev').value = currentPrompt() || 'Paste some code and press “Explain code” first.'; });
+  $('promptDetails').addEventListener('toggle', () => { if ($('promptDetails').open) $('promptPrev').value = currentPrompt() || 'Paste some code and press Run first.'; });
   let toastTimer = null;
   function toast(msg, ms = 4500) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms); }
+
+
+  // ------------------------------------------------------- run program
+  const RUN_WHERE = { browser: 'ran in your browser', simulator: 'ran in the built-in x86-64 simulator', server: 'ran on the compile server' };
+  function stateOf(r) {
+    if (!r) return { label: '', cls: '' };
+    if (r.phase === 'network') return { label: 'Could not run', cls: 'warn' };
+    if (r.phase === 'compile') return { label: result && result.lang === 'javascript' || result && result.lang === 'python' ? 'Syntax error' : 'Compile error', cls: 'bad' };
+    if (r.timedOut) return { label: 'Stopped: too slow', cls: 'warn' };
+    if (r.exitCode === 0) return { label: 'Finished', cls: 'ok' };
+    if (r.exitCode == null) return { label: 'Finished', cls: 'ok' };
+    return { label: (r.stderr ? 'Error' : 'Exited') + ' (exit code ' + r.exitCode + ')', cls: 'bad' };
+  }
+  function runIssue() {
+    if (!lastRun || lastRun.code !== ta.value) return null;
+    const r = lastRun.res;
+    if (r.phase === 'network' || (r.exitCode === 0 && !r.timedOut) || (r.exitCode == null && !r.timedOut && r.phase === 'run')) return null;
+    const first = (r.stderr || '').split('\n').filter((l) => l.trim()).slice(-3).join(' ').slice(0, 300);
+    const ln = [...errLines][0] || 0;
+    return { level: 'run', line: ln, text: `${esc(stateOf(r).label)} when the program ran: <code>${esc(first || 'no message')}</code>` };
+  }
+  function setConsoleTab(t) {
+    document.querySelectorAll('.seg-btn').forEach((b) => { const on = b.dataset.con === t; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    $('conOut').hidden = t !== 'out'; $('conIn').hidden = t !== 'in';
+    if (t === 'in') $('stdin').focus();
+  }
+  document.querySelectorAll('[data-con]').forEach((b) => b.addEventListener('click', () => setConsoleTab(b.dataset.con)));
+  function saveStdin() { store.set('codelens.stdin', $('stdin').value); const n = $('stdin').value.split('\n').filter((l) => l.length).length; $('stdinCount').textContent = n ? n : ''; updateInputHint(); }
+  $('stdin').addEventListener('input', saveStdin);
+  function readsInput() { return !!result && result.lines.some((l) => l.kind === 'input'); }
+  function updateInputHint() { $('inputHint').hidden = !(readsInput() && !$('stdin').value.trim() && ta.value.trim()); }
+  function resetConsole() {
+    $('outEmpty').hidden = false; $('output').hidden = true; $('outSkel').hidden = true; $('outActions').hidden = true; $('runState').hidden = true; $('runMeta').textContent = ''; $('copyOut').hidden = true;
+  }
+  function setRunning(on, lang) {
+    $('runBtn').disabled = on;
+    $('runLabel').textContent = on ? 'Running' : 'Run';
+    if (on) {
+      setConsoleTab('out');
+      $('outEmpty').hidden = true; $('output').hidden = true; $('outActions').hidden = true; $('outSkel').hidden = false; $('copyOut').hidden = true;
+      const rs = $('runState'); rs.hidden = false; rs.className = 'run-state'; rs.textContent = 'Running';
+      $('runMeta').textContent = lang === 'javascript' ? 'In your browser' : lang === 'asm' ? 'Simulator or server' : 'On the compile server, usually 2 to 6 seconds';
+    } else $('outSkel').hidden = true;
+  }
+  function linkLines(text) {
+    // turn "line 12" / "your code:12:" into clickable references
+    return esc(text).replace(/(your code:)(\d+)|\b(line )(\d+)/gi, (m, a, n1, b, n2) => { const n = +(n1 || n2); return n > 0 && n <= ta.value.split('\n').length ? `${a || b}<span class="lnk" data-l="${n}">${n}</span>` : m; });
+  }
+  function renderOutput(res) {
+    const st = stateOf(res);
+    const rs = $('runState'); rs.hidden = false; rs.className = 'run-state ' + st.cls; rs.textContent = st.label;
+    const parts = [];
+    if (res.stdout) parts.push(esc(res.stdout));
+    if (res.stderr) parts.push(`<span class="err">${linkLines(res.stderr)}</span>`);
+    if (!res.stdout && !res.stderr) parts.push('<span class="sys">The program finished without printing anything.</span>');
+    $('output').innerHTML = parts.join(res.stdout && !res.stdout.endsWith('\n') ? '\n' : '');
+    $('output').hidden = false; $('outEmpty').hidden = true; $('copyOut').hidden = false;
+    bindLinks($('output'));
+    const secs = res.time != null ? (res.time / 1000).toFixed(res.time < 1000 ? 2 : 1) + ' s' : '';
+    $('runMeta').textContent = [RUN_WHERE[res.where] || '', secs].filter(Boolean).join(', ');
+    // help with errors
+    const failed = st.cls === 'bad' || res.timedOut;
+    const acts = $('outActions');
+    if (failed) {
+      acts.innerHTML = (freeAI ? '<button class="primary" data-err="free">Explain this error</button>' : '') +
+        '<button class="ghost brand-btn" data-err="claude"><span class="bd claude"></span>Ask Claude</button><button class="ghost brand-btn" data-err="chatgpt"><span class="bd chatgpt"></span>Ask ChatGPT</button>' +
+        (errLines.size ? `<button class="ghost" data-err="goto">Go to line ${[...errLines][0]}</button>` : '');
+      acts.hidden = false;
+      acts.querySelectorAll('[data-err]').forEach((b) => b.onclick = () => explainError(b.dataset.err));
+    } else if (readsInput() && !$('stdin').value.trim()) {
+      acts.innerHTML = '<span class="muted small">Your program reads input but got none. Add it in the Input tab, then run again.</span>';
+      acts.hidden = false;
+    } else acts.hidden = true;
+  }
+  function errorQuestion() {
+    const r = lastRun && lastRun.res; if (!r) return '';
+    return `When I run this code I get this ${stateOf(r).label.toLowerCase()}:\n\n${(r.stderr || '').slice(0, 3000)}\n\nWhat does it mean, which line causes it, and how do I fix it?`;
+  }
+  function explainError(kind) {
+    if (kind === 'goto') return focusLine([...errLines][0], true);
+    if (kind === 'free') { showTab('ai'); $('chatInput').value = errorQuestion(); $('chatForm').requestSubmit(); return; }
+    const prompt = `You are a patient programming teacher. Explain this error to a beginner in simple words, point to the exact line, and show the corrected code.\n\n## My code (${result ? result.langName : ''})\n\`\`\`\n${ta.value.replace(/\s+$/, '')}\n\`\`\`\n${$('stdin').value.trim() ? `\n## Input I gave it\n\`\`\`\n${$('stdin').value.trim()}\n\`\`\`\n` : ''}\n## ${errorQuestion()}`;
+    const r = window.PromptKit.open(kind, prompt);
+    Promise.resolve(r.copied).then((ok) => toast(r.fits ? `Opening ${r.name} with your question filled in.` : ok ? `Opening ${r.name}. Your question is copied: paste it there.` : `Opening ${r.name}.`, 6000));
+  }
+  async function runAll() {
+    const code = ta.value;
+    if (!code.trim()) { ta.focus(); toast('Paste or type some code first.'); return; }
+    run();
+    if (!result) return;
+    if (running) running.abort();
+    const ctrl = new AbortController(); running = ctrl;
+    const lang = result.lang;
+    setRunning(true, lang);
+    let res;
+    try { res = await R.run({ lang, code, stdin: $('stdin').value, signal: ctrl.signal }); }
+    catch (e) { if (e.name === 'AbortError') return; res = { ran: false, phase: 'network', stdout: '', stderr: 'Something went wrong while running: ' + e.message, exitCode: null }; }
+    finally { if (running === ctrl) { running = null; setRunning(false); } }
+    if (ta.value !== code) return; // code changed while running
+    lastRun = { code, res };
+    errLines = new Set(res.errorLine ? [res.errorLine] : res.phase === 'network' ? [] : R.errorLines(res.stderr || '', lang).filter((n) => n <= code.split('\n').length).slice(0, 5));
+    renderOutput(res);
+    renderEditor(); renderSummary(); renderLines(); renderIssues(); setCounts();
+  }
+  $('copyOut').onclick = async () => { const ok = await window.PromptKit.copy($('output').textContent); toast(ok ? 'Output copied.' : 'Could not copy.'); };
+
+  // drag the bar between the editor and the console
+  (function splitter() {
+    const sp = $('splitter'), pane = document.querySelector('.editor-pane');
+    const set = (pct) => { pct = Math.max(15, Math.min(75, pct)); pane.style.setProperty('--console-h', pct + '%'); return pct; };
+    const saved = +store.get('codelens.consoleH', 0); if (saved) set(saved);
+    let drag = false;
+    sp.addEventListener('pointerdown', (e) => { drag = true; sp.classList.add('drag'); sp.setPointerCapture(e.pointerId); });
+    sp.addEventListener('pointermove', (e) => { if (!drag) return; const r = pane.getBoundingClientRect(); store.set('codelens.consoleH', set(((r.bottom - e.clientY) / r.height) * 100)); });
+    const stop = () => { drag = false; sp.classList.remove('drag'); };
+    sp.addEventListener('pointerup', stop); sp.addEventListener('pointercancel', stop);
+    sp.addEventListener('keydown', (e) => { if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return; e.preventDefault(); const cur = parseFloat(pane.style.getPropertyValue('--console-h')) || 34; store.set('codelens.consoleH', set(cur + (e.key === 'ArrowUp' ? 4 : -4))); });
+  })();
 
   // ------------------------------------------------------------- init
   if (window.CODELENS_DEMO) {
@@ -366,7 +495,10 @@
   AI.siteHealth().then((h) => { freeAI = !!h.builtinAI; renderSendRows(); });
   renderSendRows();
   const savedLang = store.get('codelens.lang', 'auto'); $('lang').value = savedLang;
+  if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) $('runKbd').textContent = '⌘ ↵';
+  $('stdin').value = store.get('codelens.stdin', ''); saveStdin();
   const saved = store.get('codelens.code', '');
   ta.value = saved || window.CODE_EXAMPLES.python;
+  if (!saved && !$('stdin').value) { $('stdin').value = EXAMPLE_INPUT.python; saveStdin(); }
   renderEditor(); updateDetected(); run();
 })();

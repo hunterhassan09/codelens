@@ -12,6 +12,8 @@
     const vars = sym.variables.filter((v) => v.kind !== 'register').slice(0, 40).map((v) => `- ${v.name} (${v.type === '?' ? 'type unknown' : v.type}, ${v.kind}, scope: ${v.scope}; set on line ${v.assigned.join(', ') || '?'}; used on line ${v.used.join(', ') || 'never'})`).join('\n') || '- none';
     const issues = sym.issues.map((i) => `- line ${i.line}: ${strip(i.text)}`).join('\n') || '- none found';
     const level = opts.level || 'beginner';
+    const run = opts.run;
+    const runText = run ? `\n## What happened when I ran it${opts.stdin && opts.stdin.trim() ? `\nInput I gave it:\n\`\`\`\n${opts.stdin.trim().slice(0, 2000)}\n\`\`\`` : ''}\nOutput${run.exitCode != null ? ` (exit code ${run.exitCode})` : ''}:\n\`\`\`\n${((run.stdout || '') + (run.stderr ? '\n' + run.stderr : '')).trim().slice(0, 3000) || '(no output)'}\n\`\`\`\n` : '';
     return `You are an expert ${lang} developer and a patient programming teacher. Help me fully understand the code below. I am a ${level}, so use simple words and explain any technical term the first time you use it.
 
 ## My code (${lang})
@@ -30,15 +32,15 @@ ${vars}
 
 Possible issues:
 ${issues}
-
+${runText}
 ## Please give me, in this order:
 1. **Big picture**: what the program does and how it works, in 3-5 sentences, plus a real-life analogy.
 2. **Line-by-line explanation**: go through the code in order. For every line (or small group of closely related lines) quote it, then explain what it does and *why* it is there.
 3. **Flow of execution**: describe step by step what happens when the program runs, then draw a flowchart as a Mermaid diagram (\`\`\`mermaid flowchart TD ... \`\`\`).
 4. **Variables table**: a table with columns Name | Type | Scope | Purpose | Where it changes.
 5. **Functions**: for each function, its inputs, output, and what it is responsible for.
-6. **Example run**: pick a realistic input and trace the values of the important variables step by step, then show the exact output.
-7. **Bugs and risks**: anything that could crash, give a wrong result, be slow, or be insecure, with the line number and a fix.
+6. **Example run**: ${run ? 'using the run above, ' : ''}pick a realistic input and trace the values of the important variables step by step, then show the exact output.
+7. **Bugs and risks**: ${run && (run.stderr || run.exitCode) ? 'first explain the error from my run and how to fix it, then ' : ''}anything that could crash, give a wrong result, be slow, or be insecure, with the line number and a fix.
 8. **How to improve it**: cleaner or more efficient versions of the key parts, with short code examples.
 9. **Check my understanding**: 3 short quiz questions about this code, with the answers hidden at the very end.
 
