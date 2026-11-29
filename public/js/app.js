@@ -110,7 +110,6 @@
     store.set('codelens.code', ta.value); errLines = new Set(); renderEditor(); updateDetected();
     runAll();
   }
-  $('exampleSel').onchange = () => { const v = $('exampleSel').value; $('exampleSel').value = ''; if (v) loadExample(v); };
   $('tryExample').onclick = () => loadExample('python');
   $('clearBtn').onclick = () => { ta.value = ''; result = null; lastRun = null; errLines = new Set(); store.set('codelens.code', ''); renderEditor(); updateDetected(); $('lineList').innerHTML = ''; $('summary').classList.add('hidden'); $('emptyState').classList.remove('hidden'); setCounts(); resetConsole(); updateInputHint(); ta.focus(); };
 

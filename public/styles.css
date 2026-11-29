@@ -282,8 +282,7 @@ code, pre, textarea, kbd, .gutter, .sig, .vals, .lnk, .output, .stdin { font-var
   .toolbar > .field:first-child { flex: 1 1 100%; }
   .toolbar > .field:first-child select { width: 100%; }
   .toolbar > .spacer { display: none; }
-  .toolbar > .field:nth-of-type(2) { flex: 1 1 auto; }
-  .toolbar > .field:nth-of-type(2) select { width: 100%; }
+  .toolbar > .run-btn { flex: 1 1 auto; justify-content: center; }
   #runMeta { display: none; }
   .detected { display: none; }
   .run-btn .kbd { display: none; }
