@@ -1062,8 +1062,9 @@
       const j = count('cjump'); if (j) parts.push(`It makes decisions with ${j} conditional jump${j > 1 ? 's' : ''}.`);
       const sc = count('syscall'); if (sc) parts.push(`It talks to the operating system with ${sc} system call${sc > 1 ? 's' : ''}.`);
     } else {
-      if (ifs) parts.push(`It makes ${ifs} decision${ifs > 1 ? 's' : ''} (if statements)`);
-      if (loops) parts[parts.length - 1] += (ifs ? ' and ' : 'It uses ') + `${loops} loop${loops > 1 ? 's' : ''}.`; else if (ifs) parts[parts.length - 1] += '.';
+      const loopText = `${loops} loop${loops > 1 ? 's' : ''}`;
+      if (ifs) parts.push(`It makes ${ifs} decision${ifs > 1 ? 's' : ''} (if statements)${loops ? ` and ${loopText}` : ''}.`);
+      else if (loops) parts.push(`It uses ${loopText}.`);
     }
     if (lines.some((l) => /\b(input|prompt|scanf|nextInt|nextLine|getline)\s*\(|cin\s*>>/.test(l.code || ''))) parts.push('It reads input from the user.');
     if (count('output')) parts.push('It prints output to the screen.');
