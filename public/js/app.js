@@ -10,14 +10,6 @@
   const R = window.CodeRunner;
   let result = null; let aiResult = null; let lastRun = null; let errLines = new Set(); let running = null; let aiLines = Object.create(null); let chatHistory = []; let zoom = 1; let activeLine = null; let lastLang = null;
 
-  // ------------------------------------------------------------- theme
-  const applyTheme = (t) => { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); };
-  applyTheme(store.get('codelens.theme', ''));
-  $('themeBtn').onclick = () => {
-    const dark = document.documentElement.getAttribute('data-theme') === 'dark' || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
-    const t = dark ? 'light' : 'dark'; applyTheme(t); store.set('codelens.theme', t);
-  };
-
   // ------------------------------------------------- syntax highlighting
   const KW = {
     python: 'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None self',
@@ -71,9 +63,26 @@
       } else html = highlightLine(l, lang);
       return activeLine === idx + 1 ? `<span class="line-on">${html || ' '}</span>` : errLines.has(idx + 1) ? `<span class="line-err">${html || ' '}</span>` : html;
     }).join('\n') + '\n';
+    updateChrome(lang, lines.length);
     gutter.innerHTML = lines.map((_, i) => `<div data-l="${i + 1}" class="${activeLine === i + 1 ? 'on' : errLines.has(i + 1) ? 'err' : ''}">${i + 1}</div>`).join('');
     syncScroll();
   }
+  const EXT = { python: 'py', javascript: 'js', c: 'c', cpp: 'cpp', java: 'java', asm: 'asm' };
+  function fileNameFor(lang) {
+    if (lang === 'java') { const m = /public\s+(?:final\s+)?class\s+([A-Za-z_]\w*)/.exec(ta.value); return (m ? m[1] : 'Main') + '.java'; }
+    return 'main.' + (EXT[lang] || 'txt');
+  }
+  function updateChrome(lang, nLines) {
+    $('fileName').textContent = fileNameFor(lang);
+    $('langDot').dataset.lang = lang;
+    $('sbLines').textContent = `${nLines} ${nLines === 1 ? 'line' : 'lines'} · ${A.LANG_NAMES[lang] || lang}`;
+  }
+  function updatePos() {
+    const before = ta.value.slice(0, ta.selectionStart).split('\n');
+    const sel = Math.abs(ta.selectionEnd - ta.selectionStart);
+    $('sbPos').textContent = `Ln ${before.length}, Col ${before[before.length - 1].length + 1}` + (sel ? ` (${sel} selected)` : '');
+  }
+  ['keyup', 'click', 'select', 'focus'].forEach((ev) => ta.addEventListener(ev, updatePos));
   function syncScroll() { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; gutter.scrollTop = ta.scrollTop; }
   ta.addEventListener('scroll', syncScroll);
   ta.addEventListener('input', () => { if (errLines.size) errLines = new Set(); renderEditor(); store.set('codelens.code', ta.value); updateDetected(); if (lastRun) $('runMeta').textContent = 'Code changed since this run'; updateInputHint(); });
@@ -98,6 +107,75 @@
     document.querySelectorAll('.tab-body').forEach((d) => d.classList.toggle('hidden', d.id !== 'tab-' + t));
     if (t === 'flow' && result) renderFlow();
   }
+
+  // ------------------------------------------------------- file actions
+  const LANG_BY_EXT = { py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', java: 'java', asm: 'asm', s: 'asm', nasm: 'asm' };
+  function setCode(code, lang) {
+    ta.value = code; errLines = new Set(); activeLine = null;
+    if (lang && $('lang').value !== 'auto') { $('lang').value = lang; store.set('codelens.lang', lang); }
+    store.set('codelens.code', ta.value); renderEditor(); updateDetected(); updateInputHint(); run();
+  }
+  async function openCodeFile(file) {
+    if (!file) return;
+    if (file.size > 500 * 1024) { toast('That file is too big for the editor (the limit is 500 KB).'); return; }
+    const ext = (/\.([a-z0-9]+)$/i.exec(file.name) || [])[1];
+    const lang = LANG_BY_EXT[(ext || '').toLowerCase()];
+    const text = await file.text();
+    if (/\u0000/.test(text)) { toast('That file does not look like code (it contains binary data).'); return; }
+    setCode(text.replace(/\r\n/g, '\n'), lang);
+    toast(`Opened ${file.name}.`);
+  }
+  $('openBtn').onclick = () => $('openFile').click();
+  $('openFile').onchange = () => { openCodeFile($('openFile').files[0]); $('openFile').value = ''; };
+  $('saveBtn').onclick = () => {
+    if (!ta.value.trim()) { toast('The editor is empty.'); return; }
+    const a = document.createElement('a'); const url = URL.createObjectURL(new Blob([ta.value], { type: 'text/plain;charset=utf-8' }));
+    a.href = url; a.download = fileNameFor(currentLang()); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 20000);
+  };
+  async function copyText(text) { try { await navigator.clipboard.writeText(text); return true; } catch (e) { return false; } }
+  $('copyCode').onclick = async () => { toast(await copyText(ta.value) ? 'Code copied.' : 'Could not copy. Select the code and press Ctrl+C.'); };
+  // Share: the code is packed into the link itself (after #), so nothing is stored on a server.
+  const b64u = { enc: (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); },
+    dec: (str) => { const s = atob(str.replace(/-/g, '+').replace(/_/g, '/')); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; } };
+  async function pack(text) {
+    const data = new TextEncoder().encode(text);
+    if (typeof CompressionStream === 'undefined') return 'u' + b64u.enc(data);
+    const buf = await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+    return 'z' + b64u.enc(new Uint8Array(buf));
+  }
+  async function unpack(str) {
+    const bytes = b64u.dec(str.slice(1));
+    if (str[0] === 'u') return new TextDecoder().decode(bytes);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const out = await new Response(stream).arrayBuffer();
+    if (out.byteLength > 200000) throw new Error('too large');
+    return new TextDecoder().decode(out);
+  }
+  $('shareBtn').onclick = async () => {
+    if (!ta.value.trim()) { toast('Write or paste some code first.'); return; }
+    const lang = currentLang();
+    const link = `${location.origin}${location.pathname}#lang=${lang}&code=${await pack(ta.value)}`;
+    if (link.length > 60000) { toast('This code is too long to fit in a link. Use Download instead.'); return; }
+    history.replaceState(null, '', link);
+    toast(await copyText(link) ? 'Link copied. Anyone who opens it sees this code.' : 'The link is in the address bar. Copy it from there.');
+  };
+  async function loadFromHash() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    const code = h.get('code'); if (!code) return false;
+    try {
+      const text = await unpack(code);
+      const lang = h.get('lang'); const known = Object.prototype.hasOwnProperty.call(EXT, lang);
+      if (known && $('lang').value !== 'auto') $('lang').value = lang;
+      ta.value = text; store.set('codelens.code', text);
+      history.replaceState(null, '', location.pathname + location.search);
+      return true;
+    } catch (e) { toast('This share link is damaged, so your saved code was opened instead.'); return false; }
+  }
+  // drop a code file onto the editor
+  const edBox = $('editor');
+  edBox.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); edBox.classList.add('drop-on'); } });
+  edBox.addEventListener('dragleave', () => edBox.classList.remove('drop-on'));
+  edBox.addEventListener('drop', (e) => { const f = e.dataTransfer?.files?.[0]; if (!f) return; e.preventDefault(); edBox.classList.remove('drop-on'); openCodeFile(f); });
 
   // ------------------------------------------------------------- examples
   // sample keyboard input for the examples that read input
@@ -135,8 +213,8 @@
 
   function renderSummary() {
     const st = result.summary.stats;
-    const chips = [`${st.codeLines} code lines`, `${st.functions} functions`, `${st.variables} variables`, `${st.loops} loops`, `${st.decisions} decisions`, st.classes ? `${st.classes} classes` : null].filter(Boolean);
-    let html = `<div>${result.summary.html}</div><div class="stats">${chips.map((c) => `<span class="chip">${c}</span>`).join('')}</div>`;
+    const tiles = [[st.codeLines, 'code lines'], [st.functions, 'functions'], [st.variables, 'variables'], [st.loops, 'loops'], [st.decisions, 'decisions'], st.classes ? [st.classes, 'classes'] : null].filter(Boolean);
+    let html = `<div class="stats">${tiles.map(([n, l]) => `<span class="stat"><b>${n}</b><span>${l}</span></span>`).join('')}</div><div class="summary-text">${result.summary.html}</div>`;
     if (aiResult && aiResult.summary) html += `<div class="ai-summary"><span class="kind" style="color:var(--ai);border-color:var(--ai)">AI</span>${esc(aiResult.summary)}</div>`;
     if (lastRun && lastRun.code === ta.value) {
       const o = (lastRun.res.stdout || '') + (lastRun.res.stderr ? (lastRun.res.stdout ? '\n' : '') + lastRun.res.stderr : '');
@@ -499,5 +577,6 @@
   const saved = store.get('codelens.code', '');
   ta.value = saved || window.CODE_EXAMPLES.python;
   if (!saved && !$('stdin').value) { $('stdin').value = EXAMPLE_INPUT.python; saveStdin(); }
-  renderEditor(); updateDetected(); run();
+  renderEditor(); updateDetected(); run(); updatePos();
+  loadFromHash().then((ok) => { if (ok) { errLines = new Set(); renderEditor(); updateDetected(); run(); toast('Opened the shared code.'); } });
 })();
